@@ -1,36 +1,34 @@
 
-import { readFile, writeFile } from "fs/promises";
-import {createServer} from "http";
+import {readFile,writeFile} from "fs/promises";
 import path from "path";
 import crypto from "crypto";
+import express from "express";
+
+
+
+const app = express();
+
+app.use(express.static("public"))
+app.use(express.urlencoded({extended:true}));
 
 const Data_File = path.join("data","links.json");
 
-
-const server = createServer(async (req,res)=>{
-    console.log(req.url);
-    
-
-const serveFile = async (res, filePath, contentType) => {
-    try {
-                const data = await readFile(filePath);
-                res.writeHead(200, {"Content-Type": contentType});
-                res.end(data);
-            } catch (error) {
-                res.writeHead(404, {"Content-Type": "text/plain"});
-                res.end(
-                "<h1>404 Not Found</h1>");
-            }
-}
-
-
 const loadLinks = async ()=>{
     try {
-        const data = await readFile(Data_File,"utf-8");
-        return JSON.parse(data);
+        const data = await readFile(Data_File, "utf-8");
+        if (!data.trim()) {
+            return {};
+        }
+        try {
+            return JSON.parse(data);
+        } catch (parseError) {
+            // If JSON is invalid, reset file and return empty object
+            await writeFile(Data_File, JSON.stringify({}));
+            return {};
+        }
     } catch (error) {
-        if(error.code === "ENOENT"){
-            await writeFile(Data_File,JSON.stringify({}));
+        if (error.code === "ENOENT") {
+            await writeFile(Data_File, JSON.stringify({}));
             return {};
         }
         throw error;
@@ -41,62 +39,48 @@ const saveLinks = async (links) => {
     await writeFile(Data_File, JSON.stringify(links));
 };
 
-    if(req.method ==="GET"){
-        if(req.url ==="/"){
-            return serveFile(
-                res , path.join("public","index.html"), "text/html"
-            );
-        } else if(req.url ==="/styles.css") {
-            return serveFile(
-                res , path.join("public","styles.css"), "text/css"
-            );
-        } else if(req.url ==="/links"){
-            const links = await loadLinks();
-            res.writeHead(200, {"Content-Type": "application/json"});
-            return res.end(JSON.stringify(links));
-        } else {
-            const links = await loadLinks();
-            const shortCode = req.url.slice(1);
-            console.log("linkes red.", req.url);
-            if(links[shortCode]){
-                res.writeHead(302, {location: links[shortCode]});
-                return res.end();
-            }
-            res.writeHead(404, {"Content-Type": "application/json"});
-            return res.end("Shortened URL not found");
-        }
-    }
-    if(req.method ==="POST" && req.url ==="/shorten"){
-
+app.get("/", async (req,res)=>{
+    try {
+        const file = await readFile(path.join("views", "index.html"));
         const links = await loadLinks();
 
-        let body = "";
-        req.on('data', (chunk) => {
-            body+=chunk
-        });
-        req.on('end',async ()=>{
-            console.log(body)
-            const {url,shortCode} = JSON.parse(body)
-            if(!url){
-                res.writeHead(400,{"Content-Type": "text/plain"});
-                return res.end("Bad Request");
+        const content = file.toString().replaceAll("{{shortened_urls}}", Object.entries(links).map(([shortCode, url]) => `<li><a href="${shortCode}"> target="_blank"${req.host}/${shortCode}</a> - ${url}</li>`).join(""));
+
+        return res.send(content);
+    } catch (error) {
+        console.log(error);
+        return res.status(500).send("Internal Server Error");
+    }
+})
+
+
+app.post("/", async (req,res)=>{
+    try {
+        const {url, shortCode} = req.body
+        const FinalShortCode = shortCode || crypto.randomBytes(4).toString("hex");
+
+        const links = await loadLinks();
+            if(links[FinalShortCode]){
+                return res.status(400).send("Conflict: Short code already exists");
             }
-
-            const FinalShortCode = shortCode || crypto.randomBytes(4).toString("hex");
-
-            if(links[FinalShortCode]) {
-                res.writeHead(409, {"Content-Type": "text/plain"});
-                return res.end("Conflict");
-            }
-
             links[FinalShortCode] = url;
             await saveLinks(links);
-
-            res.writeHead(200, {"Content-Type": "application/json"});
-            return res.end(JSON.stringify({ shortCode: FinalShortCode }));
-        });
+    } catch (error) {
+        
     }
-});
-server.listen(3000, () => {
+})
+
+app.get("/:shortCode", async (req,res)=>{
+    try {
+        const {shortCode} = req.params;
+        const links = await loadLinks();
+        if(!links[shortCode])return res.status(404).send("Not Found");
+        res.redirect(links[shortCode]);
+    } catch (error) {
+        return res.status(500).send("Internal Server Error");
+    }
+}) 
+
+app.listen(3000, () => {
     console.log(`Server is running on http://localhost:3000`);
 });
